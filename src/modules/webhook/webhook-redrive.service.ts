@@ -9,6 +9,7 @@ import { isDeliverableWebhook } from './utils/deliver-once';
 import { MAX_TIMER_MS } from '../../config/configuration';
 import { resolveSessionScope } from '../../common/security/session-scope';
 import { createLogger } from '../../common/services/logger.service';
+import { WILDCARD_EXCLUDED_EVENTS } from '../../common/utils/wildcard-events';
 
 /** Rows replayed per call when the caller names no limit, and the most one call will take. */
 export const DEFAULT_WEBHOOK_REDRIVE_LIMIT = 100;
@@ -20,6 +21,14 @@ export const MAX_WEBHOOK_REDRIVE_LIMIT = 500;
  * limit of them, without opening a socket per row.
  */
 const REDRIVE_CONCURRENCY = 4;
+
+/**
+ * PostgreSQL 12-18 portable POSIX ARE matching a JSON array of plain event-name strings with exact
+ * RFC 8259 whitespace (space, tab, CR, LF only; PostgreSQL `\s` also matches `\x0b`, `\x0c`, and
+ * U+00A0 which `::json` rejects with 22P02). Bound as a query parameter so
+ * `standard_conforming_strings = off` cannot alter its backslashes.
+ */
+const PG_JSON_STRING_ARRAY_PATTERN = String.raw`^[ \t\r\n]*\[([ \t\r\n]*"[^"\\[:cntrl:]]*"([ \t\r\n]*,[ \t\r\n]*"[^"\\[:cntrl:]]*")*)?[ \t\r\n]*\][ \t\r\n]*$`;
 
 export interface WebhookRedriveRequest {
   sessionId?: string;
@@ -37,11 +46,24 @@ export interface WebhookRedriveResult {
   enqueued: number;
   /** The replay failed again; the row stays, with its attempt count raised. */
   failed: number;
-  /** Not replayed: the webhook was removed, disabled or unsubscribed, or a plugin cancelled it. */
+  /**
+   * Selected rows not replayed: a hook cancelled the replay, or the row or its webhook changed during the call. Rows
+   * of a removed, disabled or unsubscribed webhook are left out before the batch and not counted.
+   */
   skipped: number;
-  /** Replayable rows still in scope after this call. */
+  /** Rows the redrive would still take after this call: replayable, in scope, with an active subscribed webhook. */
   remaining: number;
 }
+
+/** The counts of a redrive that has replayed nothing yet. */
+export const emptyWebhookRedriveResult = (): WebhookRedriveResult => ({
+  redriven: 0,
+  delivered: 0,
+  enqueued: 0,
+  failed: 0,
+  skipped: 0,
+  remaining: 0,
+});
 
 /**
  * Operator redrive of lost outbound webhook deliveries: the outbound twin of the integration
@@ -107,8 +129,13 @@ export class WebhookRedriveService implements OnModuleDestroy {
     }
   }
 
-  redrive(request: WebhookRedriveRequest, allowedSessions?: string[] | null): Promise<WebhookRedriveResult> {
-    const run = this.running.then(() => this.redriveBatch(request, allowedSessions));
+  /** `result` is counted into as the replays go, for a caller to tell what went out when a later read fails. */
+  redrive(
+    request: WebhookRedriveRequest,
+    allowedSessions?: string[] | null,
+    result: WebhookRedriveResult = emptyWebhookRedriveResult(),
+  ): Promise<WebhookRedriveResult> {
+    const run = this.running.then(() => this.redriveBatch(request, allowedSessions, result));
     // The chain must survive a failed batch, or every later call would inherit its rejection.
     this.running = run.catch(() => undefined);
     return run;
@@ -116,16 +143,9 @@ export class WebhookRedriveService implements OnModuleDestroy {
 
   private async redriveBatch(
     request: WebhookRedriveRequest,
-    allowedSessions?: string[] | null,
+    allowedSessions: string[] | null | undefined,
+    result: WebhookRedriveResult,
   ): Promise<WebhookRedriveResult> {
-    const result: WebhookRedriveResult = {
-      redriven: 0,
-      delivered: 0,
-      enqueued: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: 0,
-    };
     // The calling key's allowedSessions is authoritative; the body's sessionId may only narrow it.
     const sessionScope = resolveSessionScope(allowedSessions, request.sessionId);
     if (sessionScope !== null && sessionScope.length === 0) return result;
@@ -135,12 +155,11 @@ export class WebhookRedriveService implements OnModuleDestroy {
     const cutoff = new Date(Date.now() - retentionHours * 60 * 60 * 1000);
     // Join eligible subscriptions before taking a batch. A single membership predicate also avoids
     // an OR expression and repeated ids parameters for every active webhook across all sessions.
-    const subscriptions =
-      this.failureRepository.manager.connection.options.type === 'postgres'
-        ? "json_array_elements_text(CASE WHEN json_typeof(webhook.events::json) = 'array' THEN webhook.events::json ELSE '[]'::json END) AS subscribed(event)"
-        : "json_each(CASE WHEN json_type(webhook.events) = 'array' THEN webhook.events ELSE '[]' END) AS subscribed";
-    const subscribedEvent =
-      this.failureRepository.manager.connection.options.type === 'postgres' ? 'subscribed.event' : 'subscribed.value';
+    const isPostgres = this.failureRepository.manager.connection.options.type === 'postgres';
+    const subscriptions = isPostgres
+      ? "json_array_elements_text(CASE WHEN webhook.events ~ :eventsPattern THEN webhook.events::json ELSE '[]'::json END) AS subscribed(event)"
+      : "json_each(CASE WHEN json_valid(webhook.events) AND json_type(webhook.events) = 'array' THEN webhook.events ELSE '[]' END) AS subscribed";
+    const subscribedEvent = isPostgres ? 'subscribed.event' : 'subscribed.value';
     const query = this.failureRepository
       .createQueryBuilder('failure')
       .innerJoin(
@@ -158,7 +177,17 @@ export class WebhookRedriveService implements OnModuleDestroy {
         ...(request.webhookId ? { webhookId: request.webhookId } : {}),
       })
       .andWhere('webhook.active = :active', { active: true })
-      .andWhere(`EXISTS (SELECT 1 FROM ${subscriptions} WHERE ${subscribedEvent} IN ('*', failure.event))`);
+      // The same rule as subscriptionCoversEvent: '*' covers every event except the opt-in ones, which a
+      // webhook must name. Selecting them for a '*'-only webhook would put rows at the head of every batch
+      // that the replay then skips without raising their attempts, so they would never leave it.
+      .andWhere(
+        `EXISTS (SELECT 1 FROM ${subscriptions} WHERE ${subscribedEvent} = failure.event` +
+          ` OR (${subscribedEvent} = '*' AND failure.event NOT IN (:...wildcardExcluded)))`,
+        {
+          wildcardExcluded: [...WILDCARD_EXCLUDED_EVENTS],
+          ...(isPostgres ? { eventsPattern: PG_JSON_STRING_ARRAY_PATTERN } : {}),
+        },
+      );
     const limit = Math.min(Math.max(1, request.limit ?? DEFAULT_WEBHOOK_REDRIVE_LIMIT), MAX_WEBHOOK_REDRIVE_LIMIT);
     // A call still queued when shutdown starts reads no rows (or their payloads); it only counts them.
     const rows = this.stop.signal.aborted
@@ -212,11 +241,14 @@ export class WebhookRedriveService implements OnModuleDestroy {
       }
       const outcome = await this.delivery.redeliver(webhook, row.sessionId, row.event, row.idempotencyKey, payload, {
         singleAttempt: true,
+        fromKeptCopy: true,
       });
       if (outcome === 'delivered') result.delivered++;
       else if (outcome === 'enqueued') result.enqueued++;
-      else if (outcome === 'cancelled') result.skipped++;
-      else {
+      else if (outcome === 'cancelled') {
+        result.skipped++;
+        await this.bumpAttempts(row);
+      } else {
         result.failed++;
         // A failure the delivery path records raises this row's attempts itself. One it refuses before
         // sending (a body over the payload cap after the hooks) leaves the row as it was, so the attempt is
@@ -254,7 +286,7 @@ export class WebhookRedriveService implements OnModuleDestroy {
     return current !== null && current.attempts === row.attempts;
   }
 
-  /** Count the failed replay on the row. Best-effort: the row is already on record either way. */
+  /** Count a replay on its retained row so failed or cancelled rows cannot pin the next batch. */
   private async bumpAttempts(row: WebhookDeliveryFailure): Promise<void> {
     try {
       await this.failureRepository.increment({ id: row.id }, 'attempts', 1);

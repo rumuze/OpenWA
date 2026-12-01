@@ -3,7 +3,8 @@ import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
 import { AuditListResponseDto } from './dto/audit-response.dto';
 import { AuditService, AuditQueryOptions } from './audit.service';
 import { AuditLog, AuditAction, AuditSeverity } from './entities/audit-log.entity';
-import { RequireRole, CurrentApiKey } from '../auth/decorators/auth.decorators';
+import { Capability, RequireRole, CurrentApiKey } from '../auth/decorators/auth.decorators';
+import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 
 @ApiTags('audit')
@@ -11,15 +12,21 @@ import { ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 export class AuditController {
   constructor(private readonly auditService: AuditService) {}
 
+  @Capability(ApiKeyCapability.AUDIT_READ)
   @Get()
   @RequireRole(ApiKeyRole.ADMIN)
   @ApiOperation({ summary: 'List audit logs with optional filters' })
   @ApiQuery({ name: 'action', required: false, enum: AuditAction })
-  @ApiQuery({ name: 'severity', required: false, enum: AuditSeverity })
+  @ApiQuery({
+    name: 'severity',
+    required: false,
+    enum: AuditSeverity,
+    description: '`error` is reserved: nothing writes it, so that filter returns no rows.',
+  })
   @ApiQuery({ name: 'sessionId', required: false })
   @ApiQuery({ name: 'apiKeyId', required: false })
-  @ApiQuery({ name: 'limit', required: false, type: Number })
-  @ApiQuery({ name: 'offset', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: 'integer' })
+  @ApiQuery({ name: 'offset', required: false, type: 'integer' })
   @ApiResponse({ status: 200, description: 'Paginated list of audit logs', type: AuditListResponseDto })
   @ApiResponse({ status: 400, description: 'action or severity is repeated or not one of the listed values' })
   async findAll(

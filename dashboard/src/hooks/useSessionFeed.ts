@@ -7,9 +7,15 @@ import { createSessionFeedState, noteSessionFeedError, subscribeSessionFeed } fr
 
 export interface SessionFeed {
   isConnected: boolean;
-  /** The socket is dead until the user retries: attempts exhausted, or the server closed it. */
+  /**
+   * The socket is dead until the user retries: attempts exhausted, or the server closed it. Also true for a key that
+   * blocks events:read, which is never given one.
+   */
   connectionFailed: boolean;
-  /** Drop the dead socket and dial a fresh one. What the page's retry button calls. */
+  /**
+   * Drop the dead socket and dial a fresh one. What the page's retry button calls. With no socket to dial (events:read
+   * blocked) it fires `onReconnect` instead, so the retry still reads the list again.
+   */
   reconnect: () => void;
 }
 
@@ -22,7 +28,9 @@ export interface UseSessionFeedArgs {
   /**
    * Fired once per RECONNECT, never on the first connect unless the feed failed before it: every push
    * that happened while the socket was down is gone, so the caller must re-read the list it holds in
-   * local state.
+   * local state. Also fired when a feed subscribe is joined only on a retry, which missed its pushes
+   * the same way, and on the retry of a feed withheld from the key (events:read blocked), which is
+   * pushed nothing at all.
    */
   onReconnect?: () => void;
 }
@@ -67,7 +75,7 @@ export function useSessionFeed({
     }),
     [onQRCode, onSessionStatus, onSessionRestriction, handleServerError],
   );
-  const { isConnected, connectionFailed, reconnect, subscribe } = useWebSocket(wsEvents);
+  const { isConnected, connectionFailed, reconnect, subscribe, rejoins } = useWebSocket(wsEvents);
 
   // Fold a server error frame into the feed state: a session-scoped key may not join the '*'
   // room — silently fall back to one subscription per listed session (the list endpoint is
@@ -112,6 +120,7 @@ export function useSessionFeed({
   // cleared and does not fetch twice.
   const hadConnected = useRef(false);
   const wasDisconnected = useRef(false);
+  const rejoinsSeen = useRef(0);
   useEffect(() => {
     const decision = nextReconnectState({
       isConnected,
@@ -121,8 +130,10 @@ export function useSessionFeed({
     });
     hadConnected.current = decision.hadConnected;
     wasDisconnected.current = decision.wasDisconnected;
-    if (decision.invalidate) onReconnect?.();
-  }, [isConnected, connectionFailed, onReconnect]);
+    const rejoined = rejoins !== rejoinsSeen.current;
+    rejoinsSeen.current = rejoins;
+    if (decision.invalidate || rejoined) onReconnect?.();
+  }, [isConnected, connectionFailed, onReconnect, rejoins]);
 
   // In per-session mode, sessions loaded/created after the fallback still need their rooms.
   useEffect(() => {
