@@ -1,4 +1,5 @@
 import * as qrcode from 'qrcode';
+import * as fs from 'fs';
 import * as path from 'path';
 import { HttpException } from '@nestjs/common';
 import { Client, LocalAuth, WAState } from 'whatsapp-web.js';
@@ -23,6 +24,36 @@ import { reportRunningWebBuild } from './wwebjs-running-build';
 import { type WhatsAppWebJsConfig } from './whatsapp-web-js.adapter';
 import { AUTH_FAILURE_REASON, STALE_PROFILE_ADVICE } from '../terminal-engine-failure';
 import { wwjsAuthDir } from '../auth-dir-paths';
+
+/**
+ * Runs in the page on every new document, before WhatsApp Web loads. whatsapp-web.js answers each unread-count
+ * change, so each inbound message, with a full chat read from the page (for a group: a metadata refresh and every
+ * participant, serialized back to Node) and emits `unread_count`, which nothing here listens to. It installs that
+ * bridge only when the page has no function of this name (`exposeFunctionIfAbsent`), so this no-op takes its place
+ * and the read never starts. Drop it when `unread_count` gets a consumer.
+ */
+export const disableUnreadCountBridge = (): void => {
+  (window as unknown as { onChatUnreadCountEvent: () => void }).onChatUnreadCountEvent = () => undefined;
+};
+
+/**
+ * Chrome for Testing keeps the IndexedDB of a new profile in SQLite, where stable Chrome uses LevelDB. On SQLite one
+ * write transaction blocks every other write of the same database, so one long write inside WhatsApp Web holds
+ * inbound messages back for every chat while the session reads connected (#2174). This stage starts a new profile on
+ * LevelDB. It is passed only to a profile that holds no SQLite store: Chrome for Testing 158 leaves such a store as it
+ * is, but 156 deletes it, and so does turning the feature off, which logs the session out.
+ */
+export const NEW_PROFILE_IDB_BACKEND_ARG = '--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores';
+
+/** Whether a browser profile holds an IndexedDB store in SQLite: a folder without the `.indexeddb.` suffix of LevelDB. */
+function holdsSqliteIdbStore(profileDir: string): boolean {
+  try {
+    return fs.readdirSync(path.join(profileDir, 'Default', 'IndexedDB')).some(name => !name.includes('.indexeddb.'));
+  } catch (error) {
+    // No folder is a new profile. One that cannot be read gets no stage, which deletes nothing.
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
 
 /**
  * Detect Puppeteer's "Execution context was destroyed" error. During `Client.inject()` this is most
@@ -413,6 +444,14 @@ export class WwebjsLifecycle {
         validatedArgs = DEFAULT_PUPPETEER_ARGS;
       }
       const puppeteerArgs = withPinnedBrowserLocale(validatedArgs);
+      // Configured args that name the feature have chosen a backend. Appended after validation: the allowlist
+      // takes plain feature names only.
+      if (
+        !puppeteerArgs.some(arg => arg.includes('IdbSqlite')) &&
+        !holdsSqliteIdbStore(wwjsAuthDir(this.host.config.sessionDataPath, this.host.config.sessionId))
+      ) {
+        puppeteerArgs.push(NEW_PROFILE_IDB_BACKEND_ARG);
+      }
 
       // Add proxy configuration if provided. A stored proxy that does not parse to a supported scheme
       // fails the session, as on Baileys (#859): launching without it would send the session's traffic
@@ -620,6 +659,7 @@ export class WwebjsLifecycle {
       },
       ...(authTimeoutMs !== undefined ? { authTimeoutMs } : {}),
       ...(proxyAuthentication ? { proxyAuthentication } : {}),
+      evalOnNewDoc: disableUnreadCountBridge,
       // Unpinned, whatsapp-web.js defaults to a local HTML cache at the cwd-relative
       // './.wwebjs_cache/' and writes it after the link, before `ready`. The image's /app is not
       // writable (root-owned, read-only in compose and Helm), so that write throws and the session
@@ -914,6 +954,16 @@ export class WwebjsLifecycle {
         );
       }
       this.markReadyFromClientInfo();
+    });
+
+    // WhatsApp Web's own connection state. It can leave CONNECTED and come back with the session status unmoved, and
+    // nothing else records it: next to a late message, these lines tell a dropped connection from a held page (#2174).
+    this.client.on('change_state', state => {
+      this.host.logger.log(`WhatsApp Web connection state: ${state}`, {
+        sessionId: this.host.config.sessionId,
+        action: 'wa_state_changed',
+        state,
+      });
     });
 
     // Message/group/call domain events: registered through the adapter's attachDomainEvents seam,

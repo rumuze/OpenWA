@@ -22,6 +22,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
 import {
   SERIALIZED_MESSAGE_ID,
+  canBePhoneNumber,
   chatKind,
   parseWaId,
   rememberChatOfPage,
@@ -245,7 +246,7 @@ export async function loadRemoteMedia(url: string, sessionProxyUrl: string | und
   // Fetch through the SSRF-guarded path: it validates the host, pins a direct or SOCKS connection to
   // the vetted IP (so a DNS rebind can't redirect it to an internal target between check and connect;
   // an HTTP/HTTPS session proxy resolves the name itself, so nothing is pinned there), caps bytes,
-  // and refuses redirects. We then build the MessageMedia from the returned bytes — NOT via
+  // and validates every redirect hop. We then build the MessageMedia from the returned bytes — NOT via
   // MessageMedia.fromUrl, whose bundled node-fetch performs its own unpinned DNS re-resolution.
   // `sessionProxyUrl` routes the fetch through this session's egress proxy (#1626); the browser's
   // own requests already ride Chromium's --proxy-server, this one is made by the gateway itself.
@@ -691,6 +692,15 @@ export class WwebjsMessaging {
     handed?: { to?: string },
   ): Promise<T> {
     if (quotedMessageId) ensureSendable(chatId, 'reply');
+    // WhatsApp Web builds no id from such digits and throws inside the page, so nothing is sent.
+    if (parseWaId(chatId).kind === 'user' && !canBePhoneNumber(userPart(chatId).replace(/\D/g, ''))) {
+      throw markNothingSent(
+        new RecipientUnreachableError(
+          chatId,
+          `${chatId} names no WhatsApp account: write the number starting with its country code`,
+        ),
+      );
+    }
     const to = await this.resolveSendId(chatId);
     // The lookup is an await a teardown can land in, and resolveSendId answers a failed lookup with the
     // unresolved id. The reply and forward legs send through the Message's own client, which the host's

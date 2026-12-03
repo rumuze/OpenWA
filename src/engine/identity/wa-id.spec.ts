@@ -3,6 +3,7 @@ import {
   isAddressableParticipant,
   isChannelJid,
   authorOfMessageId,
+  canBePhoneNumber,
   chatOfPage,
   isIndividualWid,
   messageIdByAuthor,
@@ -12,6 +13,7 @@ import {
   toNeutralJid,
   toParticipantWid,
   userPart,
+  whatsappWebBuildsWid,
 } from './wa-id';
 
 describe('wa-id', () => {
@@ -133,8 +135,29 @@ describe('wa-id', () => {
       ['0@c.us', false],
       ['-1@c.us', false],
       ['+628123456789@c.us', false],
+      // Digits that can be no phone number with its country code: WhatsApp Web builds no id from them.
+      ['08123456789', false],
+      ['08123456789@c.us', false],
+      ['08123456789@s.whatsapp.net', false],
+      ['1'.repeat(21), false],
+      [`${'1'.repeat(21)}@c.us`, false],
+      // A privacy id is not a phone number, and the phone rule is not applied to it.
+      ['0123456789@lid', true],
     ])('classifies %s as %s', (value, expected) => {
       expect(isAddressableParticipant(value)).toBe(expected);
+    });
+  });
+
+  describe('isIndividualWid', () => {
+    it.each([
+      ['628123456789@c.us', true],
+      ['628123456789:3@s.whatsapp.net', true],
+      ['12345678901234567890@lid', true],
+      ['08123456789@c.us', false],
+      [`${'1'.repeat(21)}@s.whatsapp.net`, false],
+      ['628123456789', false],
+    ])('classifies %s as %s', (value, expected) => {
+      expect(isIndividualWid(value)).toBe(expected);
     });
   });
 
@@ -311,6 +334,119 @@ describe('wa-id', () => {
       ]) {
         expect(messageIdByAuthor(id, author)).toBe(id);
       }
+    });
+  });
+
+  describe('canBePhoneNumber', () => {
+    it.each(['628123456789', '14155552671', '85291234567', '12345', '1'.repeat(20), '1100000000'])(
+      'accepts %s',
+      digits => {
+        expect(canBePhoneNumber(digits)).toBe(true);
+      },
+    );
+
+    // A leading 0 is a national prefix: no country code starts with one. Nor does a number start with 10: country
+    // code 1 has no area code starting with 0, and WhatsApp Web builds no id from such digits.
+    it.each([
+      '08123456789',
+      '0',
+      '00628123456789',
+      '1234',
+      '1'.repeat(21),
+      '',
+      '+628123456789',
+      '628123@c.us',
+      '1012345678',
+      '1000000000',
+      `10${'1'.repeat(18)}`,
+    ])('refuses %j', digits => {
+      expect(canBePhoneNumber(digits)).toBe(false);
+    });
+  });
+
+  /**
+   * What WhatsApp Web's `createWid` answered for each id on a linked session's page (build 2.3000.1057109637, synthetic
+   * ids only): whether it built a wid, or threw the error that reached a caller as a bare 500.
+   */
+  describe('whatsappWebBuildsWid', () => {
+    const PAGE: Array<[string, boolean]> = [
+      ['6281234567890@c.us', true],
+      ['6281234567890@s.whatsapp.net', true],
+      ['6281234567890:5@c.us', true],
+      ['6281234567890:05@c.us', true],
+      ['6281234567890:12@c.us', true],
+      ['6281234567890.0@c.us', true],
+      ['0@c.us', true],
+      ['12345@c.us', true],
+      [`1${'2'.repeat(19)}@c.us`, true],
+      ['11000000000@c.us', true],
+      ['6281234567890@C.US', false],
+      ['6281234567890@S.WHATSAPP.NET', false],
+      [' 6281234567890@c.us', false],
+      ['6281234567890@c.us ', false],
+      ['6281234567890:123@c.us', false],
+      ['6281234567890:@c.us', false],
+      ['6281234567890::5@c.us', false],
+      ['6281234567890@c.us:5', false],
+      ['1234@c.us', false],
+      [`1${'2'.repeat(20)}@c.us`, false],
+      ['1000000000@c.us', false],
+      ['1012345678@c.us', false],
+      ['1012345678@s.whatsapp.net', false],
+      ['+6281234567890@c.us', false],
+      ['62-812-3456-7890@c.us', false],
+      ['abc@c.us', false],
+      ['a@b@c.us', false],
+      ['6281234567890@@c.us', false],
+      ['1@lid', true],
+      ['1234@lid', true],
+      ['1000000000@lid', true],
+      ['123456789012345@lid', true],
+      ['123456789012345:5@lid', true],
+      ['1234567890123456@lid', false],
+      ['0123456789@lid', false],
+      ['0@lid', false],
+      ['123456789012345@LID', false],
+      ['abc@lid', false],
+      ['120363000000000000@g.us', true],
+      ['6281234567890-1600000000@g.us', true],
+      ['120363000000000000@G.US', false],
+      ['120363000000000000:5@g.us', false],
+      ['0120363000000000000@g.us', false],
+      ['0@g.us', false],
+      [`1${'2'.repeat(20)}@g.us`, false],
+      ['abc@g.us', false],
+      ['120363000000000000@newsletter', true],
+      ['0@newsletter', false],
+      ['abc@newsletter', false],
+      ['status@broadcast', true],
+      ['STATUS@broadcast', true],
+      ['location@broadcast', true],
+      ['1600000000@broadcast', true],
+      ['abc@broadcast', false],
+      ['6281234567890:99@hosted', true],
+      ['6281234567890@hosted', false],
+      ['6281234567890:98@hosted', false],
+      ['123456789012345:99@hosted.lid', true],
+      ['13135550002@bot', true],
+      ['13135550002:0@bot', true],
+      ['13135550002:1@bot', false],
+      ['abcdef0123456789abcdef@call', true],
+      ['123@msgr', true],
+      ['123:5@msgr', true],
+      ['x@nohost', false],
+      ['6281234567890', false],
+      ['@c.us', false],
+      ['6281234567890@', false],
+    ];
+
+    it.each(PAGE)('%j: built %s', (id, built) => {
+      expect(whatsappWebBuildsWid(id)).toBe(built);
+    });
+
+    // The page builds a server wid and a call wid from these bare words; neither names a chat.
+    it.each(['s.whatsapp.net', 'call'])('refuses the bare %j, which the page builds but which names no chat', id => {
+      expect(whatsappWebBuildsWid(id)).toBe(false);
     });
   });
 

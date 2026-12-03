@@ -337,7 +337,7 @@ can stop reaching the gateway until the session is restarted.
 
 | Method                           | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST     |
 | -------------------------------- | ------------------- | ------------ | --------------- |
-| `createGroup`                    | ✅                  | ❌ lib       | ⚠️ baileys only |
+| `createGroup`                    | ✅                  | ✅           | ✅              |
 | `getGroups`                      | ✅                  | ✅           | ✅              |
 | `getGroupInfo`                   | ✅                  | ✅           | ✅              |
 | `addParticipants`                | ✅                  | ✅           | ✅              |
@@ -433,11 +433,11 @@ answers 501.
 | `rejectCall`          | ✅                  | ❌ lib       | ⚠️ baileys only |
 | `createCallLink`      | ✅                  | ✅           | ✅              |
 
-**Totals:** 117 methods → 234 adapter cells: **204 ✅, 30 ❌** (2 adapter-gaps, 28
-library-limitations, 0 uncertain) across 29 methods. From the REST caller's side: **90** methods
-work on any engine (88 fully supported + 2 store-backed status reads), **16** are Baileys-only,
+**Totals:** 117 methods → 234 adapter cells: **205 ✅, 29 ❌** (2 adapter-gaps, 27
+library-limitations, 0 uncertain) across 28 methods. From the REST caller's side: **91** methods
+work on any engine (89 fully supported + 2 store-backed status reads), **15** are Baileys-only,
 **10** are wwjs-only (the 2 store-backed rows excluded); `sendCatalog`, unavailable on both engines,
-is not exposed. Four of the 90 (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️
+is not exposed. Four of the 91 (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️
 internal and have no route.
 
 ## 29.5 Full engine method inventory — every library method, mapped to OpenWA
@@ -727,7 +727,7 @@ with zero OpenWA surface. Baileys-only; whatsapp-web.js has no community API at 
 | -------------------------------- | ----------------------------------- |
 | `acceptInvite`                   | ❌ **not exposed** (run in-page)    |
 | `approveGroupMembershipRequests` | ✅ `approveGroupMembershipRequests` |
-| `createGroup`                    | ❌ not-available (29.6.2)           |
+| `createGroup`                    | ✅ `createGroup`                    |
 | `getCommonGroups`                | ❌ **not exposed**                  |
 | `getGroupMembershipRequests`     | ✅ `getGroupMembershipRequests`     |
 | `getInviteInfo`                  | ❌ **not exposed** (run in-page)    |
@@ -816,9 +816,9 @@ with zero OpenWA surface. Baileys-only; whatsapp-web.js has no community API at 
 A row belongs here when both libraries expose a symbol for the same capability and the interface
 has no method for it, because one new interface method then wires both adapters at once.
 
-⚠️ **A symbol in `.d.ts` is not evidence the call works.** `createGroup`, `demoteChannelAdmin`,
+⚠️ **A symbol in `.d.ts` is not evidence the call works.** `demoteChannelAdmin`,
 `transferChannelOwnership` and `rejectCall` each have a typed method on whatsapp-web.js (a `Client`
-method, or `Call.reject()` for `rejectCall`), and each fails against live WhatsApp Web: all four
+method, or `Call.reject()` for `rejectCall`), and each fails against live WhatsApp Web: all three
 are `not-available` there and detailed in 29.6.2. Add a row here from the typings; do not mark its
 cell `supported` until a live call has returned WhatsApp's own answer.
 
@@ -861,7 +861,7 @@ OpenWA consumes events by normalizing them into `EngineEventCallbacks`; anything
 | Event                       | OpenWA       |     | Event                  | OpenWA                                                                          |
 | --------------------------- | ------------ | --- | ---------------------- | ------------------------------------------------------------------------------- |
 | `message`                   | ✅           |     | `change_battery`       | ❌                                                                              |
-| `message_create`            | ✅           |     | `change_state`         | ❌                                                                              |
+| `message_create`            | ✅           |     | `change_state`         | ✅ logged only (`action: wa_state_changed`)                                     |
 | `message_ack`               | ✅           |     | `chat_archived`        | ❌ candidate                                                                    |
 | `message_edit`              | ✅           |     | `chat_removed`         | ❌                                                                              |
 | `message_reaction`          | ✅           |     | `contact_changed`      | ❌                                                                              |
@@ -869,7 +869,7 @@ OpenWA consumes events by normalizing them into `EngineEventCallbacks`; anything
 | `message_revoke_me`         | ❌ candidate |     | `loading_screen`       | ❌                                                                              |
 | `message_ciphertext`        | ✅           |     | `media_uploaded`       | ❌                                                                              |
 | `message_ciphertext_failed` | ❌           |     | `remote_session_saved` | ❌                                                                              |
-| `call`                      | ✅           |     | `unread_count`         | ❌ candidate                                                                    |
+| `call`                      | ✅           |     | `unread_count`         | ❌ candidate (bridge turned off: it cost a full chat read per message)          |
 | `qr`                        | ✅           |     | `vote_update`          | ✅                                                                              |
 | `ready`                     | ✅           |     | `authenticated`        | ✅                                                                              |
 | `auth_failure`              | ✅           |     | `code`                 | ❌ — the pairing code is the return value of `requestPairingCode`, not an event |
@@ -877,7 +877,7 @@ OpenWA consumes events by normalizing them into `EngineEventCallbacks`; anything
 | `group_leave`               | ✅           |     | `group_update`         | ✅                                                                              |
 | `group_membership_request`  | ✅           |     |                        |                                                                                 |
 
-## 29.6 The 30 not-available cells in detail
+## 29.6 The 29 not-available cells in detail
 
 Every ❌ in 29.4, with the exact library symbol inspected (full evidence strings:
 `engine-capability-matrix.ts`). All of these throw `EngineNotSupportedError` → HTTP 501 at the
@@ -901,27 +901,26 @@ adapter boundary — none silently stubs.
 | `sendCatalog`           | lib   | `AnyMessageContent` (`Types/Message.d.ts`) has only `{product}` (single product); the catalog CRUD nodes (`Socket/business.js`) mutate the catalog, they don't send it.                                                                                                                                                                           |
 | `votePoll`              | lib   | No vote-send helper at all; the library only _decrypts incoming_ votes (`decryptPollVote`). Sending needs a hand-built `proto.Message.PollUpdateMessage` with HMAC-SHA256 encryption keyed by the poll creation's `messageSecret`.                                                                                                                |
 
-### 29.6.2 wwjs adapter (17 cells)
+### 29.6.2 wwjs adapter (16 cells)
 
-| Method                     | Cause | What's missing (evidence)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| -------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `subscribeToChannel`       | gap   | `Client.subscribeToChannel(channelId)` (`Client.js`) takes a channel **id** and resolves a boolean — it cannot satisfy the subscribe-by-invite-code contract alone. Correct wiring is two-step: `getChannelByInviteCode(inviteCode)` (`Client.js`) → `subscribeToChannel(channel.id)`, unverified against a live session (the previous one-step call was a phantom success). The one remaining wwjs adapter-gap.                                                                                                                                                                                                                                                                                                                          |
-| `createGroup`              | lib   | `Client.createGroup` exists and is typed `Promise<CreateGroupResult \| string>`, but its injected evaluate reaches a WhatsApp Web internal that no longer exposes `findImpl` (`Client.js`). Measured live on **two** builds — `2.3000.1044858477-alpha` auto-resolved and `2.3000.1044770897-alpha` pinned — both `TypeError: this.findImpl is not a function`, reaching the caller as a bare 500. Bare and `@c.us`-qualified participant ids fail identically, so the id shape is not the variable; varying the build is what separates this from registry pin drift. `findImpl` is in neither the installed `Client.js` nor any OpenWA patcher, so it belongs to the page and cannot be patched around. Baileys serves this capability. |
-| `demoteChannelAdmin`       | lib   | `Client.demoteChannelAdmin` exists (`index.d.ts`) but its page body calls `window.require('WAWebDemoteNewsletterAdminAction').demoteNewsletterAdmin` (`Client.js`), and a module probe on a live session (Web `2.3000.1044824727-alpha`, unpinned) returned that module resolving with `demoteNewsletterAdmin: undefined`. The sibling path used inside `transferChannelOwnership` (`WAWebNewsletterDemoteAdminJob.demoteNewsletterAdminAction`) is undefined too, so there is nothing to retarget. Baileys serves this capability.                                                                                                                                                                                                       |
-| `transferChannelOwnership` | lib   | `Client.transferChannelOwnership` exists (`index.d.ts`) and its page function `WAWebChangeNewsletterOwnerAction.changeNewsletterOwnerAction` is present, but on Web `2.3000.1044824727-alpha` it rejects every call **locally** with `contact-not-found-in-newsletter-subscriber-list` — 4-9ms against a 352-531ms known-server baseline measured in the same page, so it never reaches WhatsApp. Unchanged by subscribing the target, promoting it to admin, or restarting the session; the only repopulation path, `WAWebCollections.NewsletterMetadataCollection.update`, is `undefined`. Baileys serves this capability.                                                                                                              |
-| `upsertLabel`              | lib   | 1.34.8 reads labels and assigns them (`getLabels`, `getLabelById`, `getChatLabels`, `getChatsByLabelId`, `addOrRemoveLabels`, `index.d.ts`) but exposes nothing that creates/edits a label definition.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `deleteLabel`              | lib   | Same as above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `subscribeToPresence`      | lib   | Only `sendPresenceAvailable`/`sendPresenceUnavailable` (`index.d.ts`), which publish the _account's own_ presence; no subscribe call and no presence event is emitted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `rejectCall`               | lib   | `Call.reject()` exists and is typed `Promise<void>` (`index.d.ts`), but measured live on 2026-09-17 on OpenWA 0.23.4 with WhatsApp Web `2.3000.1047471845-alpha` the reject resolved and OpenWA logged the call as auto-rejected while the caller's phone kept ringing until it timed out. The cause is not established. The page function it runs, `WWebJS.rejectCall`, carries upstream `#201832` (shipped in `1.34.8`), which reads the own user id from `getMaybeMePnUser()._serialized` or `$1`. Baileys serves this capability, and its auto-reject stopped the caller's phone at once in a live test the same day.                                                                                                                 |
-| `getCatalog`               | lib   | No `Client.getCatalog` in `index.d.ts` (0 hits); `Product`/`Order` are inbound-only parsers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `getProducts`              | lib   | Same as above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `getProduct`               | lib   | Only page-internal `getProductMetadata` (`Utils.js`), not a public Client fn.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `sendAlbumMessage`         | lib   | No album send: 1.34.8 builds no album header or media association (0 hits for `albumMessage` in `src/` and `index.d.ts`). Baileys sends `{ album }` and then each photo with `albumParentKey`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `sendProduct`              | lib   | No outbound product content type.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `sendCatalog`              | lib   | No `Client.sendCatalog` in `index.d.ts` (0 hits).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `setGroupEphemeral`        | lib   | No disappearing-timer setter (0 hits for `ephemeral` in `index.d.ts`); only the create-time `messageTimer` option (`Client.js`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `setGroupMemberLabel`      | lib   | No member-label setter (0 hits for `memberLabel` or member tag in `index.d.ts` and `src/`). Baileys relays it with `updateMemberLabel` (`Socket/messages-send.js`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `clickButton`              | lib   | No interactive button-reply send path; inbound buttons are not exposable as a clickable Client action. Baileys uses `sendMessage({buttonReply})` / `sendMessage({listReply})` for classic prompts. Native-flow `interactiveMessage` replies are unverified.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Method                     | Cause | What's missing (evidence)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `subscribeToChannel`       | gap   | `Client.subscribeToChannel(channelId)` (`Client.js`) takes a channel **id** and resolves a boolean, so it cannot satisfy the subscribe-by-invite-code contract alone. Correct wiring is two-step: `getChannelByInviteCode(inviteCode)` (`Client.js`) → `subscribeToChannel(channel.id)`, unverified against a live session (the previous one-step call was a phantom success). The one remaining wwjs adapter-gap.                                                                                                                                                                                                                                       |
+| `demoteChannelAdmin`       | lib   | `Client.demoteChannelAdmin` exists (`index.d.ts`) but its page body calls `window.require('WAWebDemoteNewsletterAdminAction').demoteNewsletterAdmin` (`Client.js`), and a module probe on a live session (Web `2.3000.1044824727-alpha`, unpinned) returned that module resolving with `demoteNewsletterAdmin: undefined`. The sibling path used inside `transferChannelOwnership` (`WAWebNewsletterDemoteAdminJob.demoteNewsletterAdminAction`) is undefined too, so there is nothing to retarget. On Web `2.3000.1056699981` the module is not defined at all on a fresh page, and no bundle that defines it is known. Baileys serves this capability. |
+| `transferChannelOwnership` | lib   | `Client.transferChannelOwnership` exists (`index.d.ts`) and its page function `WAWebChangeNewsletterOwnerAction.changeNewsletterOwnerAction` is present, but on Web `2.3000.1044824727-alpha` it rejects every call **locally** with `contact-not-found-in-newsletter-subscriber-list`: 4-9ms against a 352-531ms known-server baseline measured in the same page, so it never reaches WhatsApp. Unchanged by subscribing the target, promoting it to admin, or restarting the session; the only repopulation path, `WAWebCollections.NewsletterMetadataCollection.update`, is `undefined`. Baileys serves this capability.                              |
+| `upsertLabel`              | lib   | 1.34.8 reads labels and assigns them (`getLabels`, `getLabelById`, `getChatLabels`, `getChatsByLabelId`, `addOrRemoveLabels`, `index.d.ts`) but exposes nothing that creates/edits a label definition.                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `deleteLabel`              | lib   | Same as above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `subscribeToPresence`      | lib   | Only `sendPresenceAvailable`/`sendPresenceUnavailable` (`index.d.ts`), which publish the _account's own_ presence; no subscribe call and no presence event is emitted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `rejectCall`               | lib   | `Call.reject()` exists and is typed `Promise<void>` (`index.d.ts`), but measured live on 2026-09-17 on OpenWA 0.23.4 with WhatsApp Web `2.3000.1047471845-alpha` the reject resolved and OpenWA logged the call as auto-rejected while the caller's phone kept ringing until it timed out. The cause is not established. The page function it runs, `WWebJS.rejectCall`, carries upstream `#201832` (shipped in `1.34.8`), which reads the own user id from `getMaybeMePnUser()._serialized` or `$1`. Baileys serves this capability, and its auto-reject stopped the caller's phone at once in a live test the same day.                                |
+| `getCatalog`               | lib   | No `Client.getCatalog` in `index.d.ts` (0 hits); `Product`/`Order` are inbound-only parsers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `getProducts`              | lib   | Same as above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `getProduct`               | lib   | Only page-internal `getProductMetadata` (`Utils.js`), not a public Client fn.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `sendAlbumMessage`         | lib   | No album send: 1.34.8 builds no album header or media association (0 hits for `albumMessage` in `src/` and `index.d.ts`). Baileys sends `{ album }` and then each photo with `albumParentKey`.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `sendProduct`              | lib   | No outbound product content type.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `sendCatalog`              | lib   | No `Client.sendCatalog` in `index.d.ts` (0 hits).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `setGroupEphemeral`        | lib   | No disappearing-timer setter (0 hits for `ephemeral` in `index.d.ts`); only the create-time `messageTimer` option (`Client.js`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `setGroupMemberLabel`      | lib   | No member-label setter (0 hits for `memberLabel` or member tag in `index.d.ts` and `src/`). Baileys relays it with `updateMemberLabel` (`Socket/messages-send.js`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `clickButton`              | lib   | No interactive button-reply send path; inbound buttons are not exposable as a clickable Client action. Baileys uses `sendMessage({buttonReply})` / `sendMessage({listReply})` for classic prompts. Native-flow `interactiveMessage` replies are unverified.                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ## 29.7 Caveats on supported rows
 
@@ -1252,12 +1251,29 @@ adapter boundary — none silently stubs.
   whether the export exists and, where it does not, adds the participants without sending invitations: a
   participant who needs one is reported as `success: false, status: 403` and every other participant keeps their
   own outcome. Without that, the library's call failed inside its loop and the whole batch answered `500`.
+- **`createGroup` (wwjs) loads the New group bundle and skips the invitation branch.** On WhatsApp Web
+  `2.3000.1056699981` `WAWebGroupCreateJob` is defined only once the bundle of the New group screen
+  (`WAWebNewGroupFlowLoadable`) has loaded, so a page without it loads that bundle in the page, bounded at ten seconds,
+  before anything is asked of WhatsApp. A load that fails or stays pending is the retryable `503`, marked as nothing
+  sent, so a paced create gives its budget back; a build without that loadable, or a bundle that defines no such job,
+  answers `501`. The adapter then calls `Client.createGroup` with `autoSendInviteV4: false`. The library's invitation
+  branch, for a participant whose privacy refuses the add, reaches `Chat.find`, whose `findImpl` that build lacks (the
+  `TypeError` behind the `501` this route answered since #1261), and an invitation sender that has moved, both after the
+  group already exists. Such a participant is left out and not invited, as on Baileys, and `participantsCount` counts
+  the members WhatsApp added, the account included. A failure the library resolves as `CreateGroupError: ...` carries no
+  status from WhatsApp and is a `500`; a dead page or a timeout during the create keeps its `500` too, since the group
+  may exist. Measured live for #2186: the group was created with its participant added.
 - **`revokeGroupInviteCode` (wwjs) needs a WhatsApp Web build that has the reset job.** The adapter runs the
   job in the page: `resetGroupInviteCode` of `WAWebGroupInviteJob`, where the build keeps it, or of
   `WAWebGroupQueryJob` on a build that still does (the library's own `revokeInvite` reads only the second). Both
   take the same group id, built by `createWid` of `WAWebWidFactory`, and resolve the same `{code}`, and a refusal is the
-  `403` as before. A build with neither job, or without the factory, answers `501` before anything is asked of
-  WhatsApp, so the current code stays valid.
+  `403` as before. On WhatsApp Web `2.3000.1056699981` `WAWebGroupInviteJob` is defined only once the bundle of the
+  invite link drawer (`WAWebGroupInviteLinkDrawerLoadable`) has loaded, so a page that answers neither job loads that
+  bundle in the page, bounded at ten seconds, and runs the job again; a run that finds no job asked nothing of
+  WhatsApp, so the second cannot rotate the code twice. A load that fails or stays pending past the bound is the
+  retryable `503`, again before anything is asked of WhatsApp. A build without that loadable, a bundle that defines
+  neither job, or a build without the factory answers `501` before anything is asked of WhatsApp, so the current code
+  stays valid.
 - **The group and profile writes (wwjs) need a WhatsApp Web build that has the job each one sends.** The subject and
   description go through `WAWebGroupModifyInfoJob` (the description also takes its id from `WARandomHex`), the group and
   profile picture through `sendSetPicture` of `WAWebContactProfilePicThumbBridge`, and the announce, locked and member
@@ -1268,22 +1284,30 @@ adapter boundary — none silently stubs.
   `getChat` for the description and the settings and `cropAndResizeImage` for a picture) is a page that is reloading, and
   answers the retryable `409` whichever job it lacks. Every job exists on every build examined.
 - **`getGroupInviteCode` (wwjs) needs a WhatsApp Web build that has the invite code job.** The adapter reads
-  `fetchMexGroupInviteCode` of `WAWebMexFetchGroupInviteCodeJob` in the page and answers by the status WhatsApp gives. A
-  page with no such job runs the library's own `getInviteCode`, which reads the same module, so where that call fails
+  `fetchMexGroupInviteCode` of `WAWebMexFetchGroupInviteCodeJob` in the page and answers by the status WhatsApp gives.
+  On WhatsApp Web `2.3000.1056699981` that module is defined only once the bundle of the invite link drawer
+  (`WAWebGroupInviteLinkDrawerLoadable`) has loaded, so a page with no such job loads the bundle in the page, bounded at
+  ten seconds, and reads again; a load that fails or stays pending past the bound is the retryable `503`, before
+  anything is asked of WhatsApp. A page that still has no such job, because the build has no such loadable or the
+  bundle defines none, runs the library's own `getInviteCode`, which reads the same module, so where that call fails
   for want of the job (the module answers `undefined`, lacks the call, or is not defined) the answer is `501`, before
   anything is asked of WhatsApp, where it was a bare `500`. A reload during the read is the retryable `409`.
 - **`joinGroupViaInviteCode` (wwjs) needs a WhatsApp Web build that has the join job.** The adapter runs
   `joinGroupViaInvite` of `WAWebGroupInviteJob` in the page, calling it with the invite code alone as
-  `Client.acceptInvite` does, and answers `501` where the build has no such job, before anything is asked of WhatsApp. The
-  library's own call died in the page there, which the adapter read as a refused invite and answered `400`, so a valid
-  link was reported as bad. A refused invite is still the `400`. A group that has an admin approve new members answers the
-  join with a request, which the job reports as an unexpected response: the adapter tells it apart in the page and says
-  that a request to join was sent and the account has not joined, still as a `400`, where it said the invite was
-  invalid. Baileys reads the same answer as no group id, so it still answers the invalid-invite text. The status the job
-  rejects with is read in the page too: a timeout, a rate limit or a server error (`408`, `423`, `429`, `5xx`) joined
-  nothing and is the retryable `503`, where every status was the `400`, and any other status is the `400`. Baileys
-  answers `503` for `408` and `429`, reads every other `4xx`, `423` included, as the invalid invite, and rethrows a `5xx`
-  as it came (a `500`).
+  `Client.acceptInvite` does. That job is defined only once the bundle of the invite link drawer
+  (`WAWebGroupInviteLinkDrawerLoadable`) has loaded on WhatsApp Web `2.3000.1056699981`, so a page with no such job
+  loads the bundle in the page, bounded at ten seconds, and runs the join again; a run that finds no job asked nothing
+  of WhatsApp, so the second cannot join twice. A load that fails or stays pending past the bound is the retryable
+  `503`, before anything is asked of WhatsApp. A build without that loadable, or a bundle that defines no such job,
+  answers `501`, before anything is asked of WhatsApp. The library's own call died in the page there, which the adapter
+  read as a refused invite and answered `400`, so a valid link was reported as bad. A refused invite is still the `400`.
+  A group that has an admin approve new members answers the join with a request, which the job reports as an unexpected
+  response: the adapter tells it apart in the page and says that a request to join was sent and the account has not
+  joined, still as a `400`, where it said the invite was invalid. Baileys reads the same answer as no group id, so it
+  still answers the invalid-invite text. The status the job rejects with is read in the page too: a timeout, a rate
+  limit or a server error (`408`, `423`, `429`, `5xx`) joined nothing and is the retryable `503`, where every status was
+  the `400`, and any other status is the `400`. Baileys answers `503` for `408` and `429`, reads every other `4xx`,
+  `423` included, as the invalid invite, and rethrows a `5xx` as it came (a `500`).
 - **`getGroupJoinInfo` (wwjs) answers by WhatsApp's status.** The preview runs `queryGroupInvite` of `WAWebGroupQueryJob`
   in the page, as `Client.getInviteInfo` calls it, so that the status the job rejects with decides the answer: a timeout,
   a rate limit or a server error (`408`, `423`, `429`, `5xx`) is the retryable `503`, and any other status the `404` of an
@@ -1361,28 +1385,27 @@ adapter boundary — none silently stubs.
 Recomputed from `engine-capability-matrix.ts`, `upstream-surface.snapshot.json`, and a scan of the
 adapter sources — re-derive the same way when anything changes:
 
-- **117** interface methods → **234** adapter cells: **204 ✅** / **30 ❌** (2 adapter-gaps, 28
-  library-limitations, 0 uncertain), spanning **29** methods.
-- Of the 204 ✅ cells, **10 wwjs cells carry an explicit patch dependency** (4 × 🔧² status send,
+- **117** interface methods → **234** adapter cells: **205 ✅** / **29 ❌** (2 adapter-gaps, 27
+  library-limitations, 0 uncertain), spanning **28** methods.
+- Of the 205 ✅ cells, **10 wwjs cells carry an explicit patch dependency** (4 × 🔧² status send,
   1 × 🔧³ channel link preview, 1 × 🔧⁴ ready-sync (`initialize`, which also needs 🔧¹⁸), 1 × 🔧¹⁸
   signed-out login page (`requestPairingCode`), 3 × 🔧⁷ participant arity) and one baileys cell
   does (1 × 🔧⁶ newsletter-create parse); the whole wwjs column additionally
   depends on 🔧¹, the whole Baileys column on 🔧⁵ — so every row rests on a patch on each side,
   even though no row carries a row-level mark on both.
-- REST caller's view: **90** engine-neutral (88 + 2 store-backed status reads), **16** Baileys-only,
-  **10** wwjs-only; `sendCatalog` (unavailable on both engines) is not exposed; four of the 90
+- REST caller's view: **91** engine-neutral (89 + 2 store-backed status reads), **15** Baileys-only,
+  **10** wwjs-only; `sendCatalog` (unavailable on both engines) is not exposed; four of the 91
   (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️ internal and have no route.
 - Full engine inventory (29.5), split by the exposure legend rather than lumped: Baileys **152**
   socket methods — 50 wired into interface methods, 5 internal wiring, 29 plumbing, **68 ❌ not
-  exposed** (incl. the whole 23-method community cluster); wwjs **81** Client methods — 36 wired,
-  4 internal wiring, 1 class plumbing, **40 ❌ not exposed** (26 real capabilities, 6 served in-page
+  exposed** (incl. the whole 23-method community cluster); wwjs **81** Client methods: 37 wired,
+  4 internal wiring, 1 class plumbing, **39 ❌ not exposed** (25 real capabilities, 6 served in-page
   by an adapter page function, and 8 session/transport settings that are not WhatsApp capabilities).
   The backlog is the ❌ rows minus those 6 and those 8 settings; 🔩 plumbing is correctly never exposed.
 - Events: Baileys **34** (18 consumed / 16 dropped), wwjs **31** (18 consumed / 13 dropped).
 - **0** capabilities in 29.5.3: every capability with first-class symbols on both libraries is
   either wired or classified with evidence. Some are Baileys-only despite typed whatsapp-web.js
-  symbols: `createGroup`, whose injected evaluate reaches a page internal without `findImpl`;
-  `demoteChannelAdmin`, whose page function WhatsApp Web no longer provides;
+  symbols: `demoteChannelAdmin`, whose page function WhatsApp Web no longer provides;
   `transferChannelOwnership`, whose page function rejects locally against a subscriber list it
   cannot repopulate; and `rejectCall`, whose `Call.reject()` resolves while the caller's phone
   keeps ringing (all in 29.6.2). Each answers 501 on wwjs. `.d.ts` presence is not capability, and

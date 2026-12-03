@@ -92,6 +92,45 @@ export function parseWaId(jid: string): ParsedWaId {
 const NUMERIC_ID = /^\d{5,}$/;
 
 /**
+ * Whether `digits` can be a phone number written with its country code. No country code starts with 0, so digits
+ * that do are a number written in national form, and WhatsApp Web builds an account id from 5 to 20 digits only,
+ * none starting with 10: country code 1 has no area code starting with 0.
+ * The whatsapp-web.js lookups and the LID lookup of either engine do not ask about digits outside that: WhatsApp Web
+ * throws on them before it asks anything, and WhatsApp left a LID query for a number with a leading 0 unanswered. A
+ * Baileys number check or send still asks, as WhatsApp can answer a number in national form under the linked
+ * account's country code.
+ */
+export function canBePhoneNumber(digits: string): boolean {
+  return /^(?!10)[1-9]\d{4,19}$/.test(digits);
+}
+
+/**
+ * The pattern WhatsApp Web's wid validator holds the part of an id before its last `@` to, by host, as its build
+ * 2.3000.1057109637 ships them. It knows no other host, takes no host in upper case and no surrounding space, and
+ * refuses an id by throwing inside the page.
+ */
+const WHATSAPP_WEB_WID_USERS = new Map<string, RegExp>([
+  ['c.us', /^(?:0|(?!10)[1-9]\d{4,19}(?:\.0)?(?::\d{1,2})?)$/],
+  ['s.whatsapp.net', /^(?:0|(?!10)[1-9]\d{4,19}(?:\.0)?(?::\d{1,2})?)$/],
+  ['lid', /^[1-9]\d{0,14}(?:\.0)?(?::\d{1,2})?$/],
+  ['g.us', /^(?:(?!10)[1-9]\d{4,19}-[1-9]\d{9}|[1-9]\d{0,19})$/],
+  ['newsletter', /^[1-9]\d{0,19}$/],
+  ['broadcast', /^(?:[1-9]\d{0,19}|status|location|chat)$/i],
+  ['hosted', /^(?!10)[1-9]\d{4,19}:99$/],
+  ['hosted.lid', /^[1-9]\d{0,14}:99$/],
+  ['bot', /^[1-9]\d{0,19}(?::0)?$/],
+  ['call', /^[0-9a-f]{18,32}$/i],
+  ['msgr', /^[1-9]\d{0,19}(?::[1-9]\d{0,2})?$/],
+]);
+
+/** Whether WhatsApp Web builds a wid from `id` exactly as written, rather than throwing on it. */
+export function whatsappWebBuildsWid(id: string): boolean {
+  const at = id.lastIndexOf('@');
+  const user = WHATSAPP_WEB_WID_USERS.get(id.slice(at + 1));
+  return at > 0 && user !== undefined && user.test(id.slice(0, at));
+}
+
+/**
  * Whether a string names an individual in a qualified dialect: `<phone>@c.us` (and its raw-protocol
  * twin `@s.whatsapp.net`), `<lid>@lid`, or the Meta-hosted dialect of either. A `:<device>` suffix is fine — {@link parseWaId} strips it.
  *
@@ -103,7 +142,9 @@ const NUMERIC_ID = /^\d{5,}$/;
  */
 export function isIndividualWid(value: string): boolean {
   const { kind, userPart } = parseWaId(value.trim());
-  return (kind === 'user' || kind === 'lid') && NUMERIC_ID.test(userPart);
+  // A phone id also has to be a number WhatsApp Web builds an id from; a privacy id is no phone number.
+  if (kind === 'user') return canBePhoneNumber(userPart);
+  return kind === 'lid' && NUMERIC_ID.test(userPart);
 }
 
 /**
@@ -113,7 +154,7 @@ export function isIndividualWid(value: string): boolean {
  */
 export function isAddressableParticipant(value: string): boolean {
   const trimmed = value.trim();
-  return isIndividualWid(trimmed) || NUMERIC_ID.test(trimmed);
+  return isIndividualWid(trimmed) || canBePhoneNumber(trimmed);
 }
 
 /**

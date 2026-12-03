@@ -4,7 +4,7 @@ import { Contact } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
-import { parseWaId, userPart } from '../identity/wa-id';
+import { canBePhoneNumber, parseWaId, userPart } from '../identity/wa-id';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
 import { type WwebjsEngineHost, navigationsSeen, rethrowIfNavigation, withPage, withPageWrite } from './wwebjs-host';
 import { isProtocolTimeout } from './wwebjs-lifecycle';
@@ -283,7 +283,11 @@ export class WwebjsContacts {
    */
   async lookupNumberId(number: string): Promise<string | null> {
     this.host.ensureReady();
-    const numberId = await this.askPage('getNumberId', () => this.client().getNumberId(number));
+    // Digits WhatsApp Web makes no id from name no account, and asking would die in the page as a bare 500. The page
+    // builds its id from digits only, so a number is handed on as its digits.
+    const digits = userPart(number).replace(/\D/g, '');
+    if (!canBePhoneNumber(digits)) return null;
+    const numberId = await this.askPage('getNumberId', () => this.client().getNumberId(digits));
     // Read both property names: a WA Web build that renamed `_serialized` would otherwise make
     // every number look unregistered — and checkNumberExists below reports exactly that.
     return readWid(numberId) ?? null;
@@ -344,7 +348,7 @@ export class WwebjsContacts {
   async getContactLid(number: string): Promise<string | null> {
     this.host.ensureReady();
     const phone = userPart(number).replace(/\D/g, '');
-    if (!phone) return null;
+    if (!canBePhoneNumber(phone)) return null;
     const [result] = await this.askPage('getContactLid', () => this.client().getContactLidAndPhone([`${phone}@c.us`]));
     const lid = result?.lid;
     return typeof lid === 'string' && parseWaId(lid).kind === 'lid' ? `${userPart(lid)}@lid` : null;
@@ -380,7 +384,10 @@ export class WwebjsContacts {
   private async requirePrivacyId(contactId: string): Promise<void> {
     const parsed = parseWaId(contactId);
     if (parsed.kind !== 'user') return;
-    const [found] = await this.client().getContactLidAndPhone([`${parsed.userPart}@c.us`]);
+    // Digits that can be no phone number are not asked about: the lookup would die in the page as a bare 500.
+    const [found] = canBePhoneNumber(parsed.userPart)
+      ? await this.client().getContactLidAndPhone([`${parsed.userPart}@c.us`])
+      : [];
     if (!found?.lid) {
       // WhatsApp was just asked, so a missing chat is not a cause here, and the send path's advice to message the
       // number first would not change the answer. Two replies carry no id: no account, and an account with none.

@@ -612,7 +612,7 @@ custom container that drops the `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` setup or th
 
 **Cause D — Debian 12 OS Chromium SIGTRAP in non-root Pods.**
 If `Code: null` happens on Kubernetes, and the host kernel logs or `dmesg` shows `Trace/breakpoint trap (core dumped)` with exit code 133, the underlying Debian 12 OS `chromium` package has crashed due to strict non-root or seccomp constraints (even with `--no-zygote` or `Unconfined` seccomp).
-_Fix:_ On amd64, do not use the `chromium` package from Debian's `apt` — it SIGTRAPs under strict non-root/seccomp. Instead, download Chrome for Testing via Puppeteer during the Docker build (`./node_modules/.bin/puppeteer browsers install 'chrome@158.0.8127.88'`) and point `PUPPETEER_EXECUTABLE_PATH` to it. (arm64 keeps Debian's `chromium`, which ships a native arm64 binary, by choice: Chrome for Testing publishes linux-arm64 builds only from 153, and the image has not moved arm64 to one.) The official `Dockerfile` implements this mixed approach.
+_Fix:_ On amd64, do not use the `chromium` package from Debian's `apt` — it SIGTRAPs under strict non-root/seccomp. Instead, download Chrome for Testing via Puppeteer during the Docker build (`./node_modules/.bin/puppeteer browsers install 'chrome@158.0.8127.107'`) and point `PUPPETEER_EXECUTABLE_PATH` to it. (arm64 keeps Debian's `chromium`, which ships a native arm64 binary, by choice: Chrome for Testing publishes linux-arm64 builds only from 153, and the image has not moved arm64 to one.) The official `Dockerfile` implements this mixed approach.
 
 **Quick triage:** run `docker stats openwa-api`, click **Start**, and watch which resource spikes toward its
 limit the instant before the failure — that tells you A vs B. If neither moves and you see the crashpad
@@ -984,16 +984,43 @@ value is. There is no measurement in this repo saying how large an account has t
 is too small, so treat any value above it as an escape hatch you reached for after seeing the error
 above, not as a default worth pre-emptively setting.
 
-A probe that answers alive but takes 5 s or more is logged (`action: watchdog_probe_slow`, with
-`durationMs`), one line per slow probe. The time is measured in the gateway, so a busy page and a
-busy gateway process both show in it.
-
 > Do not set it to `0`, and do not reach for a row of nines. The gateway refuses to boot on either.
 > Puppeteer only arms its timer for a truthy value, so `0` drops the bound altogether and a wedged
 > renderer will hold the command, and the request waiting on it, forever — a hung request is worse
 > than a failed one. Above `2147483647` Node's timer overflows, warns `TimeoutOverflowWarning`, and
 > fires after 1 ms instead, so every command in the launch handshake fails with this same error and
 > the browser never starts.
+
+A probe that answers alive but takes 5 s or more is logged (`action: watchdog_probe_slow`, with
+`durationMs`), one line per slow probe. The time is measured in the gateway, so a busy page and a
+busy gateway process both show in it.
+
+The probe cannot see a session that answers but receives its inbound messages late. That shows when the
+messages arrive: the first that reaches the gateway more than 60 s after it was sent is logged at once
+(`action: inbound_message_late`, with `lagSeconds`), and any others of the following 60 s as one line when
+that minute ends (`action: inbound_messages_late`, with `count` and `maxLagSeconds`), so a long burst costs
+two lines a minute. Messages sent before the page was last ready, the backlog of every start and reload,
+are not counted, nor is one that arrived unreadable and was delivered once decrypted. The lag compares
+WhatsApp's timestamp with the host clock, so a host clock more than a minute fast reports every message.
+
+WhatsApp Web's own connection state is logged on every change (`action: wa_state_changed`, with `state`).
+A reconnect logs `OPENING`, a brief `PAIRING`, then `CONNECTED`; `PAIRING` there is a step of the reconnect
+and does not ask for the device to be linked again. The state can change while the session status stays
+`ready`. Late messages next to such lines mean the connection dropped and came back. Late messages with no
+state line in the gap mean the page held them while connected, or the gateway took them late: the lag is
+taken when the gateway handles a message, so a stalled gateway process shows the same way.
+
+One cause of a page holding messages is the browser's storage. Chrome for Testing keeps the IndexedDB of a
+new profile in SQLite, where one write transaction blocks every other write of the same database, so one
+long write inside WhatsApp Web holds inbound messages back for every chat. OpenWA starts a new browser
+profile on LevelDB instead, by appending `--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores`
+to the browser flags unless `PUPPETEER_ARGS` names an `IdbSqlite` feature itself or the profile already
+holds a SQLite store (`Default/IndexedDB/https_web.whatsapp.com_0/` in its profile, where LevelDB uses
+`https_web.whatsapp.com_0.indexeddb.leveldb/`). Such a profile, a session linked before this, keeps its
+store until it is logged out and linked again, which starts a new profile. It gets no flag because Chrome
+for Testing 156 deletes an existing SQLite store when given that stage, which logs the session out. For the
+same reason, do not turn the feature off with `--disable-features=IdbSqliteOnDiskRollout`: the browser then
+deletes the existing store on start.
 
 ### Issue: Media Upload Fails
 
@@ -1004,11 +1031,14 @@ busy gateway process both show in it.
 - Upload timeout
 - A send with a `url` answers `400` `Destination address is not allowed` for an address that is public
 
-**A `url` that redirects:** that text is also what a `url` gets when it answers with a redirect (`3xx`, such as http to
-https, a CDN or a link shortener). Redirects are never followed, and `SSRF_ALLOWED_HOSTS` does not lift the refusal: send
-the address the redirect leads to. On a send, a status post, a picture, a group picture, a conversion or a bulk item, the
-server log line `Outbound media fetch blocked by SSRF guard` names the reason, and `Refusing to follow redirect from <url>`
-is a redirect.
+**A `url` that redirects:** OpenWA follows a redirect (`3xx`, such as http to https, a CDN or an attachment store) up to
+five hops and checks every hop as it checks the first URL, so a redirect that leads to a public address works. A hop to a
+blocked address answers `400` `Destination address is not allowed`; a host named in `SSRF_ALLOWED_HOSTS` is exempt from
+that check at any hop. A chain of more than five hops, a hop from `https` to `http` (unless
+`PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS=true`) and a redirect to a URL with credentials answer `400` `Media URL
+redirect refused`. These rules apply to sends, status posts, pictures, group pictures, conversions and bulk items. The
+server log line `Outbound media fetch blocked by SSRF guard` names a blocked address, and `Media redirect refused` names
+the other cases.
 
 **Solutions:**
 
@@ -1650,7 +1680,7 @@ retention/encryption to completed archives externally; see the [backup and resto
 
 **Q: I lost the admin API key. How do I get back in?**
 
-> A: Keys are stored hashed, so the database cannot give it back. Try the key in `data/.api-key` (or `BOOTSTRAP_KEY_FILE`), or the `API_MASTER_KEY` value set when the key table was last seeded, which still works while that key is an active, unscoped ADMIN key. Failing that, use another unscoped ADMIN key to mint a replacement. With neither, stop the instance and write a new key's hash into the lost key's row in the main database, which keeps every other key working. The steps are in [Recovering a lost admin key](./04-security-design.md#recovering-a-lost-admin-key).
+> A: Keys are stored hashed, so the database cannot give it back. Try the key in `data/.api-key` (or `BOOTSTRAP_KEY_FILE`), or the `API_MASTER_KEY` value set when the key table was last seeded, which still works while that key is an active, unscoped ADMIN key. Failing that, use another unscoped ADMIN key that blocks no capability to mint a replacement. With neither, stop the instance and write a new key's hash into the lost key's row in the main database, which keeps every other key working. The steps are in [Recovering a lost admin key](./04-security-design.md#recovering-a-lost-admin-key).
 
 **Q: The key from `data/.api-key` is refused with `Invalid API key`. What is wrong?**
 

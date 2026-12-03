@@ -55,6 +55,53 @@ function makeHost(getSock: () => FakeSock | null): BaileysMessagingHost {
   };
 }
 
+// WhatsApp can answer a number typed without its country code under the linked account's (#2208), and whether it does
+// for a national number that keeps its leading 0 is WhatsApp's to say, so Baileys asks rather than refusing it.
+describe('BaileysMessaging and a number with a leading 0', () => {
+  it('asks WhatsApp about it and sends to the number WhatsApp answers', async () => {
+    const sock = makeFakeSock();
+    sock.onWhatsApp.mockResolvedValueOnce([{ jid: '2250712345678@s.whatsapp.net', exists: true }]);
+    const messaging = new BaileysMessaging(makeHost(() => sock));
+
+    await messaging.sendTextMessage('0712345678@c.us', 'hi');
+
+    expect(sock.onWhatsApp).toHaveBeenCalledTimes(1);
+    const [sentTo] = sock.sendMessage.mock.calls[0] as [string];
+    expect(sentTo).toBe('2250712345678@s.whatsapp.net');
+  });
+
+  // WhatsApp leaves the LID query for such digits unanswered, which held the send for the whole query budget.
+  it('asks no LID for it first, so a number WhatsApp does not hold is refused at once', async () => {
+    const getLIDForPN = jest.fn(() => new Promise<never>(() => undefined));
+    const sock = Object.assign(makeFakeSock(), { signalRepository: { lidMapping: { getLIDForPN } } });
+    sock.onWhatsApp.mockResolvedValueOnce([]);
+    const messaging = new BaileysMessaging(
+      makeHost(() => sock),
+      50,
+    );
+
+    await expect(messaging.sendTextMessage('0812345678@c.us', 'hi')).rejects.toBeInstanceOf(RecipientUnreachableError);
+    expect(getLIDForPN).not.toHaveBeenCalled();
+    expect(sock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  // No phone number starts with 10, but a Korean mobile, or an Egyptian one on 010, written without its trunk 0 does:
+  // WhatsApp still gets the recipient check, which can answer such a number under the linked account's country code.
+  it('asks no LID for digits starting with 10 either, and still asks WhatsApp whether it holds them', async () => {
+    const getLIDForPN = jest.fn(() => new Promise<never>(() => undefined));
+    const sock = Object.assign(makeFakeSock(), { signalRepository: { lidMapping: { getLIDForPN } } });
+    sock.onWhatsApp.mockResolvedValueOnce([]);
+    const messaging = new BaileysMessaging(
+      makeHost(() => sock),
+      50,
+    );
+
+    await expect(messaging.sendTextMessage('1012345678@c.us', 'hi')).rejects.toBeInstanceOf(RecipientUnreachableError);
+    expect(getLIDForPN).not.toHaveBeenCalled();
+    expect(sock.onWhatsApp).toHaveBeenCalled();
+  });
+});
+
 describe('BaileysMessaging onWhatsApp send cache', () => {
   it('queries sock.onWhatsApp once for two sequential 1:1 sends to the same contact across JID dialects', async () => {
     const sock = makeFakeSock();
