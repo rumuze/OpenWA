@@ -59,6 +59,7 @@ import { MessageBatch } from '../message/entities/message-batch.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
 import { Template } from '../template/entities/template.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
 import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
@@ -111,6 +112,7 @@ import { AuditService } from '../audit/audit.service';
 import { SessionController } from './session.controller';
 import { ChatScopeService } from '../auth/chat-scope.service';
 import type { ApiKey } from '../auth/entities/api-key.entity';
+import { stopRecovery } from '../../../test/helpers/recovery-queue';
 
 /** The (action, context) pair of one audit call, typed so assertions do not fall back to `any`. */
 const auditCall = (mock: jest.Mock, index = 0): [string, { sessionId?: string; metadata?: Record<string, unknown> }] =>
@@ -226,6 +228,8 @@ describe('SessionService', () => {
 
     dataSource = {
       options: { type: 'better-sqlite3' } as DataSource['options'],
+      // PostgreSQL's share of the advisory lock a database restore holds, which no restore holds here.
+      query: jest.fn().mockResolvedValue([{ shared: true }]),
       // Session delete removes the messages, the outbox records and the delivery failures in batches through the
       // data source's own repositories.
       getRepository: jest
@@ -241,6 +245,7 @@ describe('SessionService', () => {
         ),
       transaction: jest.fn().mockImplementation(async (cb: (manager: unknown) => Promise<unknown>) => {
         const manager = {
+          query: jest.fn().mockResolvedValue([{ shared: true }]),
           getRepository: dataSource.getRepository,
           createQueryBuilder: jest.fn().mockImplementation(chainableQuery),
           save: jest.fn().mockImplementation((entity: unknown) => Promise.resolve(entity)),
@@ -384,6 +389,8 @@ describe('SessionService', () => {
     registry = module.get<EngineRegistry>(EngineRegistry);
     shutdown = module.get(ShutdownService);
   });
+
+  afterEach(() => stopRecovery(recovery));
 
   // ── shutdown ──────────────────────────────────────────────────────
 
@@ -1519,6 +1526,7 @@ describe('SessionService', () => {
       expect(managerDelete).toHaveBeenCalledWith(Webhook, { sessionId: 'sess-uuid-1' });
       expect(managerDelete).toHaveBeenCalledWith(Template, { sessionId: 'sess-uuid-1' });
       expect(managerDelete).toHaveBeenCalledWith(AutomationRule, { sessionId: 'sess-uuid-1' });
+      expect(managerDelete).toHaveBeenCalledWith(PacingChatSpelling, { sessionId: 'sess-uuid-1' });
       expect(managerDelete).toHaveBeenCalledWith(BaileysStoredMessage, { sessionId: 'sess-uuid-1' });
       // chat_states and status_updates carry a plain sessionId with no FK at all.
       expect(managerDelete).toHaveBeenCalledWith(ChatState, { sessionId: 'sess-uuid-1' });
@@ -9568,6 +9576,17 @@ describe('SessionService', () => {
           ['M1', '628111@c.us'],
           ['M2', '9988@lid'],
         ]);
+      });
+
+      it('reads the rows of a group written in upper case, filed in lower case', async () => {
+        await start();
+        (messageRepository.find as jest.Mock).mockResolvedValue([]);
+
+        await service.sendSeen('sess-uuid-1', '120363000000000001@G.US', ['M1']);
+
+        expect(messageRepository.find).toHaveBeenCalledWith(
+          expect.objectContaining({ where: expect.objectContaining({ chatId: GROUP }) as unknown }),
+        );
       });
 
       it('reads no rows when it names no message', async () => {

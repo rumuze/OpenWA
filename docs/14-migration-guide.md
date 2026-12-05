@@ -120,7 +120,7 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 ```
 
 > [!IMPORTANT]
-> Post the whole exported file, as the `-d @data-backup.json` above does. The import empties all 16
+> Post the whole exported file, as the `-d @data-backup.json` above does. The import empties all 17
 > migration tables before repopulating, so a hand-built body carrying only some keys restores the rest
 > **empty**. The export also bounds the inline media it carries
 > (`EXPORT_INLINE_MEDIA_BUDGET_BYTES`, 8 MiB by default); for a byte-exact copy including media, use
@@ -202,12 +202,29 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 > until the restore has committed or rolled back, and then sees the data from before it or after it,
 > never a half state; a message that arrives meanwhile is stored once the restore has ended. That
 > wait lasts as long as the restore: one to two minutes for 500,000 messages on the hosts measured.
-> A PostgreSQL target does not hold the gateway. A request that carries a body waits with its body
-> unread, ahead of the in-flight body budget, and goes on once the restore ends; one whose client
-> left meanwhile is dropped. At most 256 such requests wait at once; beyond that a request is
-> refused with `503` and `Retry-After`, its body unread. Node still ends a request that is not
-> complete within `REQUEST_TIMEOUT_MS` (300 s by default) with `408`, so on a restore that runs
-> longer a client should send its write again.
+> A PostgreSQL target does not hold the gateway. On either target, an integration instance created,
+> updated, deleted or given a new secret through the API while the import runs waits until the import
+> has ended and rebound its plugins, then acts on the instances the import left; one already under way
+> when the import starts finishes first. A plugin config change that moves a host key to another
+> origin waits for the restore to end before it strips the secrets of the instances that inherit it,
+> and until it has, every read of that plugin's instances waits with it: its ingress routes, the
+> dispatch of its events and its outbound requests. On PostgreSQL, a `PUT /api/plugins/:id/sessions`
+> that takes a plugin off a session where it holds a taken-over chat waits for the restore to commit
+> before it answers, at most `DATABASE_STATEMENT_TIMEOUT_MS`. When the restore outlasts that, the
+> chats go back to the bot once the import commits, or at the next start of the gateway if the restore
+> rolls back. Another gateway on the same PostgreSQL database, which docs/13 does not support yet, holds none of
+> its instance changes: one waits for the restore to commit, then acts on the restored rows, or fails
+> without writing anything when the restore outlasts `DATABASE_STATEMENT_TIMEOUT_MS`. Its plugin
+> bindings stay as they were. Restart it to bind the restored instances, then check each plugin there
+> against them (`GET /api/plugins/:id`) and remove what an instance the import dropped or disabled
+> left, secrets included: its session with `PUT /api/plugins/:id/sessions`, that session's config with
+> `PUT /api/plugins/:id/config/:sessionId` and `{"config": {}}`, and a session-wide instance's keys in
+> the base config with `PUT /api/plugins/:id/config`.
+> A request that carries a body waits with its body unread, ahead of the in-flight body
+> budget, and goes on once the restore ends; one whose client left meanwhile is dropped. At most 256
+> such requests wait at once; beyond that a request is refused with `503` and `Retry-After`, its body
+> unread. Node still ends a request that is not complete within `REQUEST_TIMEOUT_MS` (300 s by
+> default) with `408`, so on a restore that runs longer a client should send its write again.
 >
 > `GET /api/health/ready` keeps answering `200` while a SQLite restore runs: its database check reads
 > no table, so the restore's lock does not make it wait, and a single-node gateway is neither taken
@@ -277,7 +294,8 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
     "webhookOutboxEvents": [...],
     "integrationDeliveryFailures": [...],
     "statusUpdates": [...],
-    "automationRules": [...]
+    "automationRules": [...],
+    "pacingChatSpellings": [...]
   },
   "counts": {
     "sessions": 5,
@@ -295,7 +313,8 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
     "webhookOutboxEvents": 0,
     "integrationDeliveryFailures": 0,
     "statusUpdates": 19,
-    "automationRules": 7
+    "automationRules": 7,
+    "pacingChatSpellings": 3
   },
   "skippedTables": []
 }
@@ -570,8 +589,9 @@ async function migrateSqliteToPostgres(config: MigrationConfig): Promise<Migrati
     'webhook_outbox_events',
     'integration_delivery_failures',
     'status_updates',
-    // ON DELETE CASCADE FK to sessions, so it must follow them.
+    // ON DELETE CASCADE FK to sessions, so they must follow them.
     'automation_rules',
+    'pacing_chat_spellings',
   ];
 
   // 4. Migrate each table
@@ -1006,7 +1026,7 @@ skips: check `pg_index.indisvalid` and drop the invalid index before building it
 | Release  | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Action                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `0.35.0` | An ADMIN key with blocked capabilities (`deniedPermissions`) is refused with `403` when it revokes or deletes a key that does not carry all of its limits, clears or widens its own `allowedIps`, clears or extends its own `expiresAt`, or creates or updates a key that reaches outside either; a key it creates takes its IP list and expiry when the request names none                                                                                                                                   | Manage such keys with an ADMIN key that blocks no capability                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `0.35.0` | An id or number starting with 0 or 10, or with more than 20 digits, is refused with `400` wherever a request names a person (group participants and membership requests, a channel admin to demote or a new owner, `mentions`, contact block and addressbook writes, status `recipients`, where fewer than 5 digits is refused too); on Baileys a request naming one alongside valid ids went through for the valid ones and now fails as a whole                                                             | Write numbers starting with their country code                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `0.35.0` | A phone id or number starting with 0 or 10, or with more than 20 digits, is refused with `400` wherever a request names a person (group participants and membership requests, a channel admin to demote or a new owner, `mentions`, contact block and addressbook writes, status `recipients`, where fewer than 5 digits is refused too); on Baileys a request naming one alongside valid ids went through for the valid ones and now fails as a whole                                                        | Write numbers starting with their country code                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `0.34.0` | A source install that runs the Chrome Puppeteer downloads (no `PUPPETEER_EXECUTABLE_PATH`) moves from Chrome 157 to 158 with Puppeteer 25.19.0; this update does not change the browser in either image                                                                                                                                                                                                                                                                                                       | Before a rollback to 0.33.0 or earlier on such an install, restore `sessions/` from a backup taken before the first start on this release, or the stored whatsapp-web.js logins are deleted (see [the rollback runbook](./11-operational-runbooks.md)); Baileys sessions are unaffected                                                                                                                                                                                                                                                                                                                                     |
 | `0.33.0` | The built-in Redis runs with `--maxmemory 256mb` (half its 512 MB limit) and refuses new jobs once full instead of being OOM-killed; a container the dashboard created before keeps its old command, since a retained container is only restarted                                                                                                                                                                                                                                                             | `docker rm -f openwa-redis` (the `openwa_redis-data` volume and its queued jobs are kept), then restart OpenWA or re-enable the built-in Redis so the container is recreated; `docker compose up -d` recreates the compose `redis` service by itself                                                                                                                                                                                                                                                                                                                                                                        |
 | `0.33.0` | A revoke, edit, reaction, receipt or history tombstone for a message a `message:received` or `message:sent` handler filed under another chat, direction or author is judged by the chat, direction and author the engine reported, which the row keeps in `messages.engineRef`; a row such a handler moved before the upgrade has none, and no longer takes a change held for a repeated or failed delivery of its message or by an engine retiring as it commits                                             | None for messages stored after the upgrade; an older moved row still takes changes naming the chat it is filed under and drops those naming the engine's chat (never stored, so no backfill), except a whatsapp-web.js row whose id and `from` or `to` name it                                                                                                                                                                                                                                                                                                                                                              |

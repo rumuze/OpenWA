@@ -247,6 +247,67 @@ describe('PluginInstanceService provisioning', () => {
     expect(await lookup.findHandoverForChat('sess-1', '3@c.us')).toMatchObject({ handoverState: 'human' });
   });
 
+  // An adapter may key its rows by session rather than by instance, as chatwoot-adapter does, so no instance delete
+  // reaches them, and ctx.handover only reaches a session the plugin runs on: once an activation change takes the
+  // plugin off a session that no instance binds any more, nothing is left to hand them back.
+  it('releases the takeovers on the sessions an activation change left that no instance binds', async () => {
+    const mappings = ds.getRepository(ConversationMapping);
+    const held = (pluginId: string, sessionId: string, chatId: string, instanceId = sessionId) =>
+      mappings.save(
+        mappings.create({
+          sessionId,
+          chatId,
+          pluginId,
+          instanceId,
+          providerConversationId: `${sessionId}-${chatId}`,
+          handoverState: 'human',
+        }),
+      );
+    await held('chatwoot', 'sess-1', '1@c.us');
+    await held('chatwoot', 'sess-2', '2@c.us');
+    await held('chatwoot', 'sess-3', '3@c.us');
+    await held('chatwoot', 'sess-4', '6@c.us');
+    await held('other', 'sess-2', '4@c.us');
+    // An instance binds sess-3, disabled so the plugin is off it, and keys a row of its own on sess-4, which it left.
+    await service.create('chatwoot', 'acct9', { sessionScope: 'sess-3' });
+    await service.update('chatwoot', 'acct9', { enabled: false });
+    await held('chatwoot', 'sess-4', '7@c.us', 'acct9');
+    const state = async (chatId: string) => (await mappings.findOneByOrFail({ chatId })).handoverState;
+
+    // Still on every session, or nothing left: nothing to release.
+    await service.releaseLeftTakeovers('chatwoot', ['sess-1', 'sess-2'], ['*']);
+    await service.releaseLeftTakeovers('chatwoot', ['sess-1', 'sess-2'], ['sess-1', 'sess-2']);
+    await service.releaseLeftTakeovers('chatwoot', undefined, undefined);
+    expect(await state('2@c.us')).toBe('human');
+
+    // A session the change left is released; one still served, or one it did not leave, is not.
+    await service.releaseLeftTakeovers('chatwoot', ['sess-1', 'sess-2'], ['sess-1']);
+    expect(await state('2@c.us')).toBe('bot');
+    expect(await state('1@c.us')).toBe('human');
+    expect(await state('6@c.us')).toBe('human');
+    // Another plugin's takeover is not this plugin's to release.
+    expect(await state('4@c.us')).toBe('human');
+
+    // A session a remaining instance binds keeps its takeovers, the instance disabled or not.
+    await service.releaseLeftTakeovers('chatwoot', ['sess-1', 'sess-3'], ['sess-1']);
+    expect(await state('3@c.us')).toBe('human');
+
+    // An instance bound to every session serves them all.
+    await service.create('chatwoot', 'wide', {});
+    await service.update('chatwoot', 'wide', { enabled: false });
+    await service.releaseLeftTakeovers('chatwoot', ['*'], ['sess-1']);
+    expect(await state('6@c.us')).toBe('human');
+    await service.remove('chatwoot', 'wide');
+
+    // Leaving every session (none recorded reads as all) reaches each one nothing serves, a row an instance keys
+    // there included.
+    await service.releaseLeftTakeovers('chatwoot', undefined, ['sess-1']);
+    expect(await state('6@c.us')).toBe('bot');
+    expect(await state('7@c.us')).toBe('bot');
+    expect(await state('1@c.us')).toBe('human');
+    expect(await state('3@c.us')).toBe('human');
+  });
+
   it('update patches enabled/scope/config in one write; remove deletes', async () => {
     await service.create('chatwoot', 'acct1', { sessionScope: 'a' });
     const repo = ds.getRepository(PluginInstance);
@@ -384,7 +445,7 @@ describe('PluginInstanceService provisioning', () => {
     await service.create('chatwoot', 'acct1', {});
     const stale = await service.resolve('chatwoot', 'acct1');
     await service.remove('chatwoot', 'acct1');
-    jest.spyOn(service, 'resolve').mockResolvedValueOnce(stale);
+    jest.spyOn(ds.getRepository(PluginInstance), 'findOneBy').mockResolvedValueOnce(stale);
 
     expect(await service.update('chatwoot', 'acct1', { enabled: false })).toBeNull();
     expect(await service.resolve('chatwoot', 'acct1')).toBeNull();
@@ -394,7 +455,7 @@ describe('PluginInstanceService provisioning', () => {
     await service.create('chatwoot', 'acct1', {});
     const stale = await service.resolve('chatwoot', 'acct1');
     const rotated = await service.regenerateSecret('chatwoot', 'acct1');
-    jest.spyOn(service, 'resolve').mockResolvedValueOnce(stale);
+    jest.spyOn(ds.getRepository(PluginInstance), 'findOneBy').mockResolvedValueOnce(stale);
 
     await service.update('chatwoot', 'acct1', { enabled: false });
 
@@ -407,10 +468,42 @@ describe('PluginInstanceService provisioning', () => {
     await service.create('chatwoot', 'acct1', {});
     const stale = await service.resolve('chatwoot', 'acct1');
     await service.remove('chatwoot', 'acct1');
-    jest.spyOn(service, 'resolve').mockResolvedValueOnce(stale);
+    jest.spyOn(ds.getRepository(PluginInstance), 'findOneBy').mockResolvedValueOnce(stale);
 
     await expect(service.regenerateSecret('chatwoot', 'acct1')).resolves.toBeNull();
     expect(await service.resolve('chatwoot', 'acct1')).toBeNull();
+  });
+
+  // The caller checks a restricted key's sessions on its own read. Another gateway can move the row, or a data import
+  // replace it, before the write, so the write judges the key again on the row it writes.
+  it('leaves a row outside the sessions of the key that writes it as it was, takeovers included', async () => {
+    const created = await service.create('chatwoot', 'acct1', { sessionScope: 'sess-2' });
+    const mappings = ds.getRepository(ConversationMapping);
+    await mappings.save(
+      mappings.create({
+        sessionId: 'sess-1',
+        chatId: '1@c.us',
+        pluginId: 'chatwoot',
+        instanceId: 'acct1',
+        providerConversationId: 'c-1',
+        handoverState: 'human',
+      }),
+    );
+
+    await expect(service.regenerateSecret('chatwoot', 'acct1', ['sess-1'])).resolves.toBeNull();
+    await expect(
+      service.update('chatwoot', 'acct1', { enabled: false }, undefined, undefined, ['sess-1']),
+    ).resolves.toBeNull();
+    await expect(service.remove('chatwoot', 'acct1', ['sess-1'])).resolves.toBe(false);
+
+    expect(await service.resolve('chatwoot', 'acct1')).toMatchObject({
+      secret: created.secret,
+      enabled: true,
+      sessionScope: 'sess-2',
+    });
+    expect((await mappings.findOneByOrFail({ chatId: '1@c.us' })).handoverState).toBe('human');
+    // A key whose sessions hold the row still writes it.
+    expect((await service.regenerateSecret('chatwoot', 'acct1', ['sess-2']))?.secret).not.toBe(created.secret);
   });
 
   it('normalizes an empty sessionScope to null (all-sessions) on create/update, never a literal ""', async () => {
@@ -492,6 +585,50 @@ describe('PluginInstanceService provisioning', () => {
       expect((await service.resolve('other-plugin', 'inst-other'))?.config).toEqual({
         apiKey: 'OTHER-PLUGIN-SECRET',
       });
+    });
+
+    // A data import replaces the rows a pass reads and then writes back by id, so it waits for a pass under way and
+    // holds back the passes sent while it restores.
+    it('lets a data import wait for a pass under way and hold back the passes sent until it releases them', async () => {
+      await service.create('chatwoot', 'inst-a', { config: { apiKey: 'A-SECRET', label: 'A' } });
+      const repo = ds.getRepository(PluginInstance);
+      const find = repo.find.bind(repo);
+      let finishFirst!: () => void;
+      const reads = jest.spyOn(repo, 'find').mockImplementationOnce(async options => {
+        await new Promise<void>(resolve => (finishFirst = resolve));
+        return find(options);
+      });
+      const redirect = () =>
+        service.sanitizeForBaseRedirect(
+          'chatwoot',
+          { baseUrl: 'https://a.example' },
+          { baseUrl: 'https://b.example' },
+          manifest,
+        );
+      const turns = async (count: number) => {
+        for (let turn = 0; turn < count; turn++) await new Promise(resolve => setImmediate(resolve));
+      };
+
+      const first = redirect();
+      await turns(1);
+      let holding = false;
+      const held = service.holdSanitization().then(release => {
+        holding = true;
+        return release;
+      });
+      await turns(3);
+      expect(holding).toBe(false);
+
+      finishFirst();
+      const release = await held;
+      const later = redirect();
+      await turns(5);
+      expect(reads).toHaveBeenCalledTimes(1);
+
+      release();
+      await Promise.all([first, later]);
+      expect(reads).toHaveBeenCalledTimes(2);
+      expect((await service.resolve('chatwoot', 'inst-a'))?.config).toEqual({ label: 'A' });
     });
 
     it('leaves rows untouched when the base host origin does not change', async () => {

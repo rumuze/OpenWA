@@ -85,8 +85,8 @@ export interface PluginConversationMappingPort {
     sessionId: string,
     chatId: string,
   ): Promise<{ pluginId: string; handoverState: HandoverState } | null>;
-  /** Hand every chat a plugin took over back to the bot, once the plugin is gone and nothing can. */
-  releaseTakeovers(pluginId: string): Promise<void>;
+  /** Delete every row of an uninstalled plugin, which hands each chat it took over back to the bot. */
+  deleteForPlugin(pluginId: string): Promise<void>;
 }
 
 /** A provisioned instance of an adapter plugin, as the instance-allowlist and ingress dispatch read it. */
@@ -113,6 +113,8 @@ export interface PluginInstancePort {
     manifest: ConfigLayerManifest,
     options?: { retryOnFailure?: boolean },
   ): Promise<void>;
+  /** Hand back the plugin's takeovers on the sessions an activation change (`before` to `after`) left unserved. */
+  releaseLeftTakeovers?(pluginId: string, before?: string[], after?: string[]): Promise<void>;
 }
 
 /**

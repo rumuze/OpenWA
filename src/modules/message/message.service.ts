@@ -27,6 +27,7 @@ import {
   messageIdByAuthor,
   messageIdInChat,
   parseWaId,
+  sendChatId,
 } from '../../engine/identity/wa-id';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { ChatMediaArchiveService } from '../chat-media/chat-media-archive.service';
@@ -915,8 +916,15 @@ export class MessageService implements PluginMessagePort {
     const engine = this.getEngine(sessionId);
     // An edit replaces the text the recipient sees, so it is content leaving the account and goes
     // through the same moderation chokepoint as every other sender. A plugin can rewrite `body`
-    // here exactly as it can for a first send.
-    const finalDto = await this.applySendingGate(sessionId, 'edit', dto);
+    // here exactly as it can for a first send. Pacing and plugins read the chat as a send files it, as for every other
+    // sender; the gate puts that chat back, and the edit acts on the chat its caller named.
+    const gated = await this.applySendingGate(
+      sessionId,
+      'edit',
+      { ...dto, chatId: sendChatId(dto.chatId) },
+      dto.chatId,
+    );
+    const finalDto = { ...gated, chatId: dto.chatId };
     const chatId = await this.engineChatOf(sessionId, finalDto);
     const result = finalDto.mentions?.length
       ? await engine.editMessage(chatId, finalDto.messageId, finalDto.body, finalDto.mentions)
@@ -940,7 +948,12 @@ export class MessageService implements PluginMessagePort {
    * same core/hooks/sending-gate implementation (shared with StatusService too), so no outbound
    * sender skips moderation.
    */
-  private async applySendingGate<T extends object>(sessionId: string, type: string, input: T): Promise<T> {
+  private async applySendingGate<T extends object>(
+    sessionId: string,
+    type: string,
+    input: T,
+    writtenAs: string,
+  ): Promise<T> {
     // Pacing runs BEFORE the plugin gate, so a send that policy forbids never reaches a plugin at
     // all — plugins should not be asked to moderate, or given the chance to rewrite, traffic that is
     // not going to be sent. The consequence is deliberate and documented in the hook contract: a
@@ -951,8 +964,14 @@ export class MessageService implements PluginMessagePort {
     // its persisted row still drained the cold budget. Edit carries a chatId too; the edited
     // message's own row already makes that chat warm, so the cold rule is a no-op there. An edit
     // writes no row, so it is judged against the caps without being held as a new send.
+    // Its history is also read under the id as its caller wrote it, where an earlier version filed its sends.
     const target = input as { chatId?: string; toChatId?: string };
-    await this.pacing.assertSendAllowed(sessionId, target.chatId ?? target.toChatId, { hold: false });
+    const chatId = target.chatId ?? target.toChatId;
+    await this.pacing.assertSendAllowed(
+      sessionId,
+      chatId,
+      writtenAs === chatId ? { hold: false } : { hold: false, writtenAs },
+    );
     return applySendingGate(this.hookManager, sessionId, type, input, 'MessageService');
   }
 

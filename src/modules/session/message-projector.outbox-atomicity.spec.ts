@@ -39,6 +39,7 @@ import { IngressEvent } from '../integration/entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from '../integration/entities/integration-delivery-failure.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { InfraDataService, type InfraExportDataResult } from '../infra/infra-data.service';
 import { TABLE_IMPORTERS } from '../infra/table-importers';
 import { BuiltInFtsProvider } from '../search/providers/builtin-fts.provider';
@@ -50,6 +51,7 @@ import { EventsGateway } from '../events/events.gateway';
 import { StatusStoreService } from '../status-store/status-store.service';
 import { SessionLidResolver } from './session-lid-resolver.service';
 import { LoggerService } from '../../common/services/logger.service';
+import { stopRecovery } from '../../../test/helpers/recovery-queue';
 import { waitUntil } from '../../../test/helpers/wait-until';
 import type { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 
@@ -128,6 +130,7 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
         StatusUpdate,
         SendIdempotencyKey,
         AutomationRule,
+        PacingChatSpelling,
       ],
       synchronize: true,
     }).initialize();
@@ -205,6 +208,7 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
     await reconciler.onModuleDestroy();
     await outbox.onModuleDestroy();
     await ds.destroy();
+    stopRecovery(projector.recoveryQueue());
     jest.restoreAllMocks();
   });
 
@@ -3083,6 +3087,7 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
           },
         ],
         [AutomationRule, { sessionId, name: 'greeting', replyText: 'Hi' }],
+        [PacingChatSpelling, { sessionId, written: '15550000001@c.us', filed: '15550000002@c.us' }],
       ];
       for (const [entity, row] of rows) await ds.getRepository(entity).save(ds.getRepository(entity).create(row));
     };
